@@ -100,10 +100,59 @@
       "Choices": [
         {
           "Condition": "{% $action in ['degrade', 'restart', 'scale', 'degrade_or_scale', 'drain_node'] %}",
-          "Next": "ExecuteAction"
+          "Next": "CheckCooldown"
         }
       ],
       "Default": "Escalate"
+    },
+    "CheckCooldown": {
+      "Comment": "An alert that resolves and fires again is a new incident, so LogIncident doesn't stop it. This keeps one item per action and target and only goes on if the last run of that action on that target was at least cooldown_seconds ago; otherwise a person gets it. expires_at lets the table's TTL remove the item afterwards.",
+      "Type": "Task",
+      "Resource": "arn:${partition}:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${table_name}",
+        "Key": {
+          "incident_id": { "S": "{% 'cooldown#' & $action & '#' & ($action = 'drain_node' ? $target.node : $target.namespace & '/' & $target.deployment) %}" }
+        },
+        "UpdateExpression": "SET cooldown_until = :until, expires_at = :until, last_incident_id = :incident, last_remediated_at = :at",
+        "ConditionExpression": "attribute_not_exists(cooldown_until) OR cooldown_until <= :now",
+        "ExpressionAttributeValues": {
+          ":now": { "N": "{% $string($floor($toMillis($states.context.State.EnteredTime) / 1000)) %}" },
+          ":until": { "N": "{% $string($floor($toMillis($states.context.State.EnteredTime) / 1000) + ${cooldown_seconds}) %}" },
+          ":incident": { "S": "{% $incident.incident_id %}" },
+          ":at": { "S": "{% $states.context.State.EnteredTime %}" }
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["DynamoDB.ConditionalCheckFailedException"],
+          "MaxAttempts": 0
+        },
+        {
+          "ErrorEquals": ["States.ALL"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["DynamoDB.ConditionalCheckFailedException"],
+          "Assign": {
+            "escalationReason": "{% $action & ' already ran on ' & ($action = 'drain_node' ? $target.node : $target.namespace & '/' & $target.deployment) & ' in the last ${cooldown_seconds} seconds' %}"
+          },
+          "Next": "Escalate"
+        },
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Assign": {
+            "escalationReason": "{% 'could not check the cooldown: ' & $states.errorOutput.Error %}"
+          },
+          "Next": "Escalate"
+        }
+      ],
+      "Next": "ExecuteAction"
     },
     "ExecuteAction": {
       "Comment": "Step 4. runbook_action does the Kubernetes work. Bad input (InvalidRequest) isn't retried; anything else gets 3 retries with backoff.",

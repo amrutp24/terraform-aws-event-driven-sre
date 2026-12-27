@@ -307,6 +307,24 @@ run "default_scale_replicas" {
   }
 }
 
+run "remediation_cooldown" {
+  command = plan
+
+  variables {
+    remediation_cooldown_seconds = 1800
+  }
+
+  assert {
+    condition     = endswith(jsondecode(aws_sfn_state_machine.runbook.definition).States.CheckCooldown.Arguments.ExpressionAttributeValues[":until"].N, "+ 1800) %}")
+    error_message = "The cooldown step should use remediation_cooldown_seconds."
+  }
+
+  assert {
+    condition     = jsondecode(aws_sfn_state_machine.runbook.definition).States.RunbookAvailable.Choices[0].Next == "CheckCooldown" && jsondecode(aws_sfn_state_machine.runbook.definition).States.CheckCooldown.Next == "ExecuteAction"
+    error_message = "The cooldown check should sit between choosing the action and running it."
+  }
+}
+
 run "rejects_default_replicas_above_the_max" {
   command = plan
 
@@ -608,6 +626,7 @@ run "rejects_bad_network_and_limits" {
     webhook_burst_limit                 = -5
     runbook_action_reserved_concurrency = -2
     alert_ingest_reserved_concurrency   = 1.5
+    remediation_cooldown_seconds        = -1
   }
 
   expect_failures = [
@@ -618,6 +637,7 @@ run "rejects_bad_network_and_limits" {
     var.webhook_burst_limit,
     var.runbook_action_reserved_concurrency,
     var.alert_ingest_reserved_concurrency,
+    var.remediation_cooldown_seconds,
   ]
 }
 

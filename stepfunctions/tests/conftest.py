@@ -43,6 +43,7 @@ RUNBOOK_VARS = {
     "verify_poll_seconds": 30,
     # floor((600 - 60) / 30) + 1
     "verify_attempts": 19,
+    "cooldown_seconds": 900,
 }
 
 RECORDER_VARS = {

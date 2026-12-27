@@ -229,6 +229,17 @@ variable "verify_timeout_seconds" {
   }
 }
 
+variable "remediation_cooldown_seconds" {
+  description = "How long before the same action can run on the same deployment or node again. An alert that fires again inside this time is escalated without being remediated. 0 turns the cooldown off."
+  type        = number
+  default     = 900
+
+  validation {
+    condition     = var.remediation_cooldown_seconds >= 0 && floor(var.remediation_cooldown_seconds) == var.remediation_cooldown_seconds
+    error_message = "Must be a whole number of seconds, 0 or more."
+  }
+}
+
 # ------------------------------------------------------------------ incidents and logs
 
 variable "incident_retention_days" {
