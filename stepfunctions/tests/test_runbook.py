@@ -2,6 +2,8 @@
 Scenario tests for the runbook state machine, run through the simulator with
 mocked DynamoDB, Lambda and EventBridge results.
 """
+from datetime import datetime
+
 import pytest
 from asl_sim import Simulator, TaskError, is_expression, load
 from conftest import BUS, RUNBOOK_ACTION_ARN, RUNBOOK_VARS, TABLE, incident
@@ -78,7 +80,7 @@ def test_routed_alert_is_remediated_and_auto_resolves():
     assert result.end_state == "AutoResolved"
     assert result.path == [
         "EvaluateAlert", "ShouldRemediate", "LogIncident", "ChooseAction", "RunbookAvailable",
-        "ExecuteAction", "ReportActionCompleted", "WaitForStabilization",
+        "CheckCooldown", "ExecuteAction", "ReportActionCompleted", "WaitForStabilization",
         "VerifyResolution", "IsResolved", "WaitBeforeRecheck",
         "VerifyResolution", "IsResolved", "MarkResolved", "PublishAutoResolved", "AutoResolved",
     ]
@@ -376,6 +378,65 @@ def test_lambda_timeout_without_a_cause_still_reports():
     result = run(incident(), ExecuteAction=TaskError("States.Timeout"))
     assert detail_of(result, "action.completed")["cause"] == ""
     assert result.end_state == "Escalated"
+
+
+# The cooldown is per action and target, across incidents
+
+def cooldown_call(result):
+    calls = result.calls_to("CheckCooldown")
+    assert len(calls) == 1
+    return calls[0].arguments
+
+
+def test_cooldown_is_claimed_for_the_action_and_deployment():
+    args = cooldown_call(run(incident()))
+    values = args["ExpressionAttributeValues"]
+    # Epoch seconds of the time the state was entered
+    now = int(datetime.fromisoformat(values[":at"]["S"].replace("Z", "+00:00")).timestamp())
+
+    assert args["Key"] == {"incident_id": {"S": "cooldown#degrade_or_scale#apps/checkout"}}
+    assert values[":now"] == {"N": str(now)}
+    assert values[":until"] == {"N": str(now + RUNBOOK_VARS["cooldown_seconds"])}
+    assert values[":incident"] == {"S": incident()["incident_id"]}
+    assert "cooldown_until <= :now" in args["ConditionExpression"]
+    # The table's TTL attribute, so the item goes away by itself
+    assert "expires_at = :until" in args["UpdateExpression"]
+
+
+def test_cooldown_for_a_drain_is_per_node():
+    args = cooldown_call(run(node_pressure(node=NODE)))
+    assert args["Key"] == {"incident_id": {"S": f"cooldown#drain_node#{NODE}"}}
+
+
+def test_action_inside_the_cooldown_escalates_without_running():
+    result = run(incident(), CheckCooldown=CLAIMED)
+    assert result.end_state == "Escalated"
+    assert result.cause == "degrade_or_scale already ran on apps/checkout in the last 900 seconds"
+    assert not result.calls_to("ExecuteAction")
+    assert [c.state for c in result.calls] == ["LogIncident", "CheckCooldown", "Escalate", "PublishEscalation"]
+    assert detail_of(result, "incident.escalated")["reason"] == result.cause
+
+
+def test_drain_inside_the_cooldown_names_the_node():
+    result = run(node_pressure(node=NODE), CheckCooldown=CLAIMED)
+    assert result.cause == f"drain_node already ran on {NODE} in the last 900 seconds"
+
+
+def test_cooldown_check_failure_escalates_instead_of_remediating():
+    result = run(incident(), CheckCooldown=TaskError("DynamoDB.InternalServerErrorException", "boom"))
+    assert not result.calls_to("ExecuteAction")
+    assert result.cause == "could not check the cooldown: DynamoDB.InternalServerErrorException"
+
+
+def test_alert_without_a_runbook_doesnt_touch_the_cooldown():
+    assert not run(incident(alertname="PaymentsQueueBacklog")).calls_to("CheckCooldown")
+
+
+def test_zero_turns_the_cooldown_off():
+    definition = load("runbook.asl.json", dict(RUNBOOK_VARS, cooldown_seconds=0))
+    values = cooldown_call(run(incident(), definition=definition))["ExpressionAttributeValues"]
+    # until = now, and the condition is until <= now, so the next run goes on
+    assert values[":until"] == values[":now"]
 
 
 def test_claim_failure_escalates_instead_of_remediating():

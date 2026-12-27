@@ -177,6 +177,7 @@ resource "aws_sfn_state_machine" "runbook" {
     stabilization_seconds = var.stabilization_seconds
     verify_poll_seconds   = var.verify_poll_seconds
     verify_attempts       = local.verify_attempts
+    cooldown_seconds      = var.remediation_cooldown_seconds
   })
 
   logging_configuration {

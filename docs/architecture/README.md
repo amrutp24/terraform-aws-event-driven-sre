@@ -152,7 +152,9 @@ flowchart TD
     Claim -->|Already claimed or resolved| Dup([Stop: nothing to do])
     Claim --> Decision{Runbook for this alert?}
     Decision -->|No| Escalate
-    Decision -->|Yes| Step11
+    Decision -->|Yes| Cooldown{Same action on this target<br/>in the last 15 min?}
+    Cooldown -->|Yes| Escalate
+    Cooldown -->|No| Step11
 
     Step11[Step 11: Invoke runbook_action Lambda<br/>Pass: action, namespace, deployment, replicas, node] --> Step12
     Step12[Step 12: Lambda authenticates to EKS<br/>IAM role + EKS access entry] --> ActionType{Action Type}
@@ -412,11 +414,11 @@ graph TB
   1. **Evaluate Alert**: only firing alerts with a severity in `auto_remediate_severities` (default `critical`) go on. Warnings, info alerts and alerts annotated `runbook_action: notify_only` stop here; SNS has already notified on-call.
   2. **Log Incident**: a conditional `UpdateItem` sets `status=remediating`, `remediation_started_at` and `runbook_execution`. It only succeeds once per incident, and not after the alert has resolved, so re-sent alerts and duplicate deliveries stop here.
   3. **Choose Action**: map the alert name to an action with `runbook_routes`. In `examples/complete`, `CheckoutHighErrorRate`, `CheckoutHighLatencyP95` and `CheckoutSLOBurnFast` get `degrade_or_scale`, `CheckoutDown` gets `restart`, `NodeUnderPressure` gets `drain_node`. A `runbook_action` annotation overrides the table. The namespace comes from the alert's `namespace` label (or Datadog's `kube_namespace` tag), else the first of `remediation_namespaces`; the deployment from its `deployment` label, `kube_deployment` tag or `service` label, else `default_deployment`; replicas from a `desired_replicas` annotation, else `default_scale_replicas` (4); the node from its `node` label or Datadog's `host` tag (the EC2 private DNS name, which is the node name). No runbook for the alert means escalate.
-  4. **Execute Action**: invoke runbook_action. `InvalidRequest` (bad input) isn't retried; anything else gets 3 retries with exponential backoff and jitter. Either way the result goes out as an `action.completed` event, and a failure escalates.
+  4. **Check Cooldown**, then **Execute Action**: a conditional `UpdateItem` on a `cooldown#<action>#<namespace>/<deployment>` item (`cooldown#drain_node#<node>` for a drain) only succeeds if that action last ran on that target at least `remediation_cooldown_seconds` ago (900; 0 turns it off). An alert that resolves and fires again is a new incident, so step 2 doesn't stop it; this does, and the incident escalates. Then invoke runbook_action. `InvalidRequest` (bad input) isn't retried; anything else gets 3 retries with exponential backoff and jitter. Either way the result goes out as an `action.completed` event, and a failure escalates.
   5. **Wait for Stabilization**: 60 seconds (`stabilization_seconds`)
   6. **Verify Resolution**: read the incident from DynamoDB every 30 seconds (`verify_poll_seconds`) until the incident recorder has marked it resolved, for up to 10 minutes after the action (`verify_timeout_seconds`). The original plan was 5 minutes, but the alert's 5 minute rate window plus Alertmanager's 2 minute `group_interval` in `examples/complete` mean a fixed service usually reads as resolved 3 to 7 minutes after the action.
   7. **Update Status**: if resolved, set `remediation_result=auto_resolved`, `remediated_by` and `mttr_seconds`, and publish `incident.auto_resolved`. MTTR runs from when the platform first saw the alert to when it saw the resolution. Otherwise set `status=escalated` and `escalation_reason`, publish `incident.escalated`, and end the execution as failed. An incident that resolved in the meantime isn't escalated.
-- Escalation reasons: no runbook for the alert, the action failed after its retries, the alert still firing at the end of the verify window, or DynamoDB failing when the incident is logged or checked
+- Escalation reasons: no runbook for the alert, the same action on the same target inside the cooldown, the action failed after its retries, the alert still firing at the end of the verify window, or DynamoDB failing when the incident is logged or checked
 - Error handling: the DynamoDB and EventBridge steps also retry 3 times with backoff (5 for the escalation event)
 - Logs: `/aws/vendedlogs/states/<name>-runbook`, every state with its input and output, kept 30 days
 - Execution history: 90 days
@@ -448,6 +450,7 @@ graph TB
 **DynamoDB**
 - Table: `event-driven-sre-incidents` (`<name>-incidents`)
 - Primary key: `incident_id`, no sort key. It's a version 5 UUID derived from the Alertmanager fingerprint and `startsAt`, or the Datadog `alert_cycle_key`, so it already identifies one occurrence of an alert; a `timestamp` sort key would mean every writer needs the start time, which a Datadog recovery event doesn't carry.
+- Cooldown items: the runbook also keeps one item per action and target, with the key `cooldown#<action>#<target>`, `cooldown_until`, `last_incident_id` and `last_remediated_at`. They have no `status`, so they aren't in the index, and the TTL removes them once the cooldown is over.
 - Global secondary index `by-status`: `status` and `first_seen_at`, to list open or escalated incidents newest first
 - Attributes:
   - `alertname`, `service`, `severity` (critical, warning, info), `source`

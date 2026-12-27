@@ -118,6 +118,7 @@ def test_test_values_match_terraform_defaults():
     assert RUNBOOK_VARS["stabilization_seconds"] == stabilization
     assert RUNBOOK_VARS["verify_poll_seconds"] == poll
     assert RUNBOOK_VARS["verify_attempts"] == math.floor(max(timeout - stabilization, 0) / poll) + 1
+    assert RUNBOOK_VARS["cooldown_seconds"] == variable_default("remediation_cooldown_seconds")
     assert RUNBOOK_VARS["auto_remediate_severities"] == ", ".join(
         f"'{s}'" for s in variable_default("auto_remediate_severities"))
     assert RUNBOOK_VARS["default_replicas"] == variable_default("default_scale_replicas")

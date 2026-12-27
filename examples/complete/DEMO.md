@@ -414,7 +414,12 @@ aws dynamodb delete-item \
   --key '{"incident_id": {"S": "INCIDENT_ID_FROM_QUERY"}}'
 ```
 
-**Expected time**: 60-90 seconds for system to return to healthy state. Clearing records isn't needed to run the demo again: the next alert has a new `startsAt`, so it's a new incident.
+**Expected time**: 60-90 seconds for system to return to healthy state. Clearing records isn't needed to run the demo again: the next alert has a new `startsAt`, so it's a new incident. Within 15 minutes of the last run, though, the same action on checkout is in its cooldown and the incident escalates. Wait, or delete the cooldown item:
+
+```bash
+aws dynamodb delete-item --table-name event-driven-sre-incidents \
+  --key '{"incident_id":{"S":"cooldown#degrade_or_scale#apps/checkout"}}'
+```
 
 ---
 

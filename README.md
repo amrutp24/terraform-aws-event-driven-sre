@@ -48,6 +48,8 @@ The actions:
 
 An alert can override this with a `runbook_action` annotation (`degrade`, `restart`, `scale`, `degrade_or_scale` or `drain_node`, or `notify_only` to skip the runbook), and set the replica count with `desired_replicas`. The target is the alert's `namespace` and `deployment` labels (or Datadog's `kube_namespace` and `kube_deployment` tags), falling back to its `service` label and then `default_deployment` in the first of `remediation_namespaces` (with no `default_deployment`, an alert that names neither is escalated), and for a drain its `node` label (or Datadog's `host` tag). The Lambda refuses namespaces outside `remediation_namespaces` and more than `remediation_max_replicas` replicas.
 
+The same action doesn't run on the same deployment or node twice within `remediation_cooldown_seconds` (15 minutes by default). An alert that clears and fires again inside that time is escalated, so a flapping alert gets one restart and then a person.
+
 None of this is undone automatically when the incident resolves; see [Known gaps](#known-gaps).
 
 Each incident's DynamoDB record goes from `open` to `remediating`, then to `resolved` or `escalated`, with every action and its result in `actions_taken`. Every EventBridge target retries for up to an hour, then sends the event to an SQS dead-letter queue. Every event on the bus is also written to the `/aws/events/<name>` log group and to an archive (kept 7 days) that can be replayed safely. More detail is in [docs/architecture/README.md](docs/architecture/README.md).
@@ -273,6 +275,7 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | log\_retention\_days | Days the module's log groups keep logs | `number` | `30` | no |
 | name | Prefix for every resource name. Letters, digits and hyphens, at most 40 characters (the event archive is named after it with -archive added, and can't be longer than 48). | `string` | `"event-driven-sre"` | no |
 | notification\_emails | Email addresses subscribed to the alerts topic. Each one gets a confirmation email from SNS to accept first. | `list(string)` | `[]` | no |
+| remediation\_cooldown\_seconds | How long before the same action can run on the same deployment or node again. An alert that fires again inside this time is escalated without being remediated. 0 turns the cooldown off. | `number` | `900` | no |
 | remediation\_max\_replicas | Highest replica count runbook\_action will scale a deployment to | `number` | `10` | no |
 | runbook\_action\_reserved\_concurrency | Concurrent executions reserved for runbook\_action, which caps how many remediations hit the cluster at once (10 is a good cap). -1 leaves it unreserved, the default, because AWS keeps at least 50 to 100 executions unreserved per account and new accounts often have a limit of 50. | `number` | `-1` | no |
 | runbook\_routes | Which action the runbook takes for each alertname. An alert at an auto-remediated severity with no route (and no runbook\_action annotation) is escalated, so with the default nothing is remediated. | <pre>map(object({<br/>    action = string<br/>  }))</pre> | `{}` | no |
