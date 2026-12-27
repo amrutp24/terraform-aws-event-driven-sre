@@ -5,6 +5,12 @@ All notable changes to this module are recorded here. The format is based on
 [Semantic Versioning](https://semver.org/). New entries are written by
 release-please from conventional commit titles.
 
+## [1.1.0](https://github.com/amrutp24/terraform-aws-event-driven-sre/releases/tag/v1.1.0) (2026-12-27)
+
+### Added
+
+- `remediation_cooldown_seconds` (default 900). The runbook won't run the same action on the same deployment or node again inside this time; an alert that fires again within it is escalated. 0 turns the cooldown off.
+
 ## [1.0.0](https://github.com/amrutp24/terraform-aws-event-driven-sre/releases/tag/v1.0.0) (2026-10-24)
 
 First release of the module.
