@@ -41,6 +41,19 @@ resource "aws_sns_topic_policy" "chat" {
         }
       },
       {
+        # For alarm_topic_arns that include this topic
+        Sid       = "CloudWatchAlarmsPublish"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.chat[0].arn
+        Condition = {
+          ArnLike = {
+            "aws:SourceArn" = "arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:${var.name}-*"
+          }
+        }
+      },
+      {
         Sid       = "DenyWithoutTLS"
         Effect    = "Deny"
         Principal = "*"

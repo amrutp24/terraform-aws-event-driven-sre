@@ -5,6 +5,20 @@ All notable changes to this module are recorded here. The format is based on
 [Semantic Versioning](https://semver.org/). New entries are written by
 release-please from conventional commit titles.
 
+## [1.2.0](https://github.com/amrutp24/terraform-aws-event-driven-sre/releases/tag/v1.2.0) (2026-12-30)
+
+### Added
+
+- CloudWatch alarms on the pipeline (`create_alarms`, on by default): alert_ingest errors and throttles, runbook_action throttles, webhook 5xx responses, messages in the dead-letter queue and incident recorder failures. They notify the alerts topic, or `alarm_topic_arns`. The names are in the `alarm_names` output.
+- A CloudWatch dashboard for the pipeline (`create_dashboard`, on by default), named in the `dashboard_name` output.
+- X-Ray tracing on the webhook, both Lambdas and both state machines (`enable_tracing`, on by default).
+- Webhook access logs (`webhook_access_logs`, off by default), and `manage_api_gateway_account` for accounts with no API Gateway CloudWatch role.
+
+### Changed
+
+- The module's KMS key policy and SNS topic policies now let CloudWatch alarms publish. With `create_kms_key = false`, your own key needs `kms:Decrypt` and `kms:GenerateDataKey*` for `cloudwatch.amazonaws.com`, or set `create_alarms = false`.
+- Dependency updates: gunicorn 27 in the demo app, boto3 and the test libraries, and the pinned GitHub Actions.
+
 ## [1.1.0](https://github.com/amrutp24/terraform-aws-event-driven-sre/releases/tag/v1.1.0) (2026-12-27)
 
 ### Added

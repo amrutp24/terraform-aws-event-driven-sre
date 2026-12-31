@@ -343,3 +343,41 @@ variable "create_chat_topic" {
   type        = bool
   default     = false
 }
+
+# ------------------------------------------------------------------ observability
+
+variable "create_alarms" {
+  description = "Create CloudWatch alarms on the pipeline: alert_ingest errors and throttles, runbook_action throttles, webhook 5xx responses, messages in the dead-letter queue and incident recorder failures."
+  type        = bool
+  default     = true
+}
+
+variable "alarm_topic_arns" {
+  description = "SNS topics the pipeline alarms notify when they fire and when they clear. Defaults to the module's alerts topic. A topic of your own has to let cloudwatch.amazonaws.com publish to it."
+  type        = list(string)
+  default     = null
+}
+
+variable "create_dashboard" {
+  description = "Create a CloudWatch dashboard for the pipeline, named after var.name."
+  type        = bool
+  default     = true
+}
+
+variable "enable_tracing" {
+  description = "Turn on X-Ray tracing for the webhook, both Lambda functions and both state machines."
+  type        = bool
+  default     = true
+}
+
+variable "webhook_access_logs" {
+  description = "Write an access log line for every webhook request to a CloudWatch log group. API Gateway needs a CloudWatch role in its account settings for this; if the account doesn't have one, also set manage_api_gateway_account."
+  type        = bool
+  default     = false
+}
+
+variable "manage_api_gateway_account" {
+  description = "Create a CloudWatch role for API Gateway and set it in the account settings. This is one setting per account and region, shared with every other API in it, so leave it off if it's already set."
+  type        = bool
+  default     = false
+}

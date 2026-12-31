@@ -77,6 +77,14 @@ resource "aws_kms_key" "platform" {
         }
       },
       {
+        # The module's pipeline alarms publishing to the encrypted SNS topic
+        Sid       = "CloudWatchAlarms"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+        Resource  = "*"
+      },
+      {
         Sid       = "CloudTrailEncrypt"
         Effect    = "Allow"
         Principal = { Service = "cloudtrail.amazonaws.com" }

@@ -300,6 +300,10 @@ resource "aws_sfn_state_machine" "incident_recorder" {
     level                  = "ERROR"
   }
 
+  tracing_configuration {
+    enabled = var.enable_tracing
+  }
+
   depends_on = [aws_iam_role_policy.incident_recorder]
 
   tags = var.tags
@@ -356,6 +360,19 @@ resource "aws_sns_topic_policy" "alerts" {
               aws_cloudwatch_event_rule.incident_escalated.arn,
               aws_cloudwatch_event_rule.incident_auto_resolved.arn,
             ]
+          }
+        }
+      },
+      {
+        # The module's own alarms on the pipeline
+        Sid       = "CloudWatchAlarmsPublish"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.alerts.arn
+        Condition = {
+          ArnLike = {
+            "aws:SourceArn" = "arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:${var.name}-*"
           }
         }
       },
