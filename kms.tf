@@ -70,6 +70,16 @@ resource "aws_kms_key" "platform" {
           StringEquals = { "aws:SourceAccount" = local.account_id }
         }
       },
+      {
+        # The pipeline alarms publishing to the encrypted SNS topic. This is
+        # the statement AWS documents for alarms and encrypted topics; which
+        # alarms may publish is limited by the topic's own policy.
+        Sid       = "CloudWatchAlarms"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+        Resource  = "*"
+      },
     ]
   })
 

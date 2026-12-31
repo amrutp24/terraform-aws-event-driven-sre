@@ -484,7 +484,7 @@ graph TB
   - `/aws/vendedlogs/states/<name>-incident-recorder` (failed writes only; Express workflows keep no execution history)
   - `/aws/events/<name>` (every event on the bus)
 - Retention: 30 days for all five, encrypted with the platform KMS key. Terraform creates the Lambda log groups too, so Lambda doesn't make unencrypted ones that never expire.
-- No dashboards, saved Insights queries or metric filters are built yet
+- The module adds CloudWatch alarms and a dashboard on the pipeline, and X-Ray tracing; see Dashboards and alerts on the pipeline. There are no saved Insights queries or metric filters.
 
 ### 6. Application Layer
 
@@ -577,11 +577,33 @@ graph TB
 
 ### Dashboards and alerts on the pipeline
 
-Not built yet. kube-prometheus-stack brings its own Grafana dashboards for the cluster, but there are no dashboards for the pipeline, and no CloudWatch alarms on it. The ones worth adding first:
+kube-prometheus-stack brings its own Grafana dashboards for the cluster. For the pipeline, the module creates CloudWatch alarms, a dashboard and X-Ray tracing (`observability.tf`).
 
-- alert_ingest Lambda errors
-- messages in the events dead-letter queue (`events_dlq_url`)
-- failed runbook executions and runbook_action Lambda errors
+Alarms (`create_alarms`), each on any occurrence in a 5 minute period, with no data treated as healthy:
+
+| Alarm | Metric | What it means |
+|---|---|---|
+| `<name>-alert-ingest-errors` | Lambda `Errors` | Alerts sent to the webhook aren't reaching the event bus |
+| `<name>-alert-ingest-throttles` | Lambda `Throttles` | Alerts are rejected until the sender retries |
+| `<name>-runbook-action-throttles` | Lambda `Throttles` | Remediations are waiting on retries |
+| `<name>-webhook-5xx` | API Gateway `5XXError` | The webhook is failing for Alertmanager or Datadog |
+| `<name>-events-dlq` | SQS `ApproximateNumberOfMessagesVisible` | An EventBridge target kept failing and events were dead-lettered |
+| `<name>-incident-recorder-failed` | Step Functions `ExecutionsFailed` | Incidents aren't being written to DynamoDB |
+
+They notify the alerts topic when they fire and when they clear, or the topics in `alarm_topic_arns`. The topic policies accept alarms named `<name>-*` only, and the platform KMS key lets CloudWatch use it to publish.
+
+Two things are left out on purpose:
+
+- Failed runbook executions. Every escalation ends its execution as failed and already notifies on-call, so an alarm would repeat it.
+- runbook_action errors. The runbook retries them and then escalates, which also notifies on-call. They're on the dashboard.
+
+The dashboard (`create_dashboard`) is named after `name`. It shows the alarms, webhook requests and latency, both Lambdas, both state machines, the dead-letter queue depth, and a Logs Insights count of events on the bus by type.
+
+Tracing (`enable_tracing`) turns on X-Ray for the API stage, both Lambdas and both state machines. EventBridge doesn't carry the trace on to its targets here, so the webhook call and the runbook execution are separate traces.
+
+Webhook access logs (`webhook_access_logs`) are off by default, because API Gateway needs a CloudWatch role set in the account's API Gateway settings, and that setting is shared by every API in the account and region. `manage_api_gateway_account` sets it. The log line has the caller's IP, API key id, status and latency, and no headers or body.
+
+Not built: saved Logs Insights queries, metric filters, and pipeline metrics such as remediation success rate or MTTR as CloudWatch metrics. MTTR is stored on each incident in DynamoDB.
 
 ---
 
@@ -591,7 +613,7 @@ Not built yet. kube-prometheus-stack brings its own Grafana dashboards for the c
 
 **Scenario 1: alert_ingest Lambda fails**
 - Impact: Alerts not ingested, no remediation
-- Detection: the Lambda's `Errors` metric (no alarm is built yet) and Alertmanager's failed-notification logs
+- Detection: the `alert-ingest-errors` and `webhook-5xx` alarms, and Alertmanager's failed-notification logs
 - Mitigation: Alertmanager retries the webhook call with backoff. Nothing reaches the event bus, so the DLQ and the archive don't help here.
 - Recovery: Alertmanager sends the alert again on its next `group_interval` or `repeat_interval` once the Lambda works
 
@@ -603,7 +625,7 @@ Not built yet. kube-prometheus-stack brings its own Grafana dashboards for the c
 
 **Scenario 3: EventBridge target failure**
 - Impact: Incidents not logged to DynamoDB
-- Detection: messages in the dead-letter queue and failures in the incident recorder's log group (no alarm is built yet)
+- Detection: the `events-dlq` and `incident-recorder-failed` alarms, and the incident recorder's log group
 - Mitigation: EventBridge DLQ captures failed events
 - Recovery: Reprocess events from DLQ
 

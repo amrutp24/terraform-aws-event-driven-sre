@@ -109,6 +109,17 @@ module "sre" {
 - `create_chat_topic` adds a second topic, `chat_topic_arn`, encrypted with the same KMS key, with the same four events in the custom notification format of Amazon Q Developer in chat applications (AWS Chatbot). Subscribe a Slack or Teams channel configuration to it. Titles look like `critical: CheckoutHighErrorRate is firing on checkout`, `Escalated: CheckoutHighErrorRate on checkout needs a person`, `Resolved: ...` and `Auto-resolved: ...`, with the incident ID in the text. The module doesn't create the channel configuration, because the Chatbot API isn't in every region (not in `us-east-1`); [examples/complete](examples/complete/README.md#slack-and-email) does it for Slack with a provider in `us-east-2`.
 - PagerDuty isn't built in. A PagerDuty SNS integration would subscribe to `sns_topic_arn`.
 
+### Watching the pipeline
+
+The module watches itself, so a broken pipeline doesn't go unnoticed until an alert is missed.
+
+- **Alarms** (`create_alarms`, on by default): alert_ingest errors and throttles, runbook_action throttles, webhook 5xx responses, messages in the dead-letter queue, and incident recorder failures. Each one fires on any occurrence in 5 minutes and notifies the alerts topic when it fires and when it clears. `alarm_topic_arns` sends them somewhere else. There's no alarm on failed runbook executions, because an escalation ends its execution as failed and already notifies on-call.
+- **Dashboard** (`create_dashboard`, on by default): one CloudWatch dashboard named after `name`, with the alarms, webhook traffic and latency, both Lambdas, both state machines, the dead-letter queue, and a count of events on the bus by type.
+- **Tracing** (`enable_tracing`, on by default): X-Ray on the webhook, both Lambdas and both state machines. A trace stops at EventBridge, so the webhook call and the runbook execution show up as separate traces.
+- **Webhook access logs** (`webhook_access_logs`, off by default): one JSON line per request with the caller's IP, API key id, status and latency, and no headers or body. API Gateway can only write them if the account has a CloudWatch role in its API Gateway settings. If yours doesn't, also set `manage_api_gateway_account`. That setting is shared by every API in the account and region, which is why it's off by default.
+
+With `create_kms_key = false`, the alarms can only publish to the encrypted alerts topic if your key's policy lets `cloudwatch.amazonaws.com` use `kms:Decrypt` and `kms:GenerateDataKey*`. A topic of your own in `alarm_topic_arns` has to let `cloudwatch.amazonaws.com` publish to it.
+
 ## Examples
 
 - [examples/complete](examples/complete): the full demo. A VPC with flow logs, EKS 1.36, IRSA roles, ECR, CloudTrail, optional VPC endpoints, one KMS key passed to the module, optional email and Slack notifications, and the `checkout` demo app with Prometheus alerting on top. Deploy it with its scripts, in order (they run from `examples/complete` wherever they're called from):
@@ -136,6 +147,7 @@ module "sre" {
 ├── event_routing.tf          # EventBridge rules and targets, incident recorder, archive, dead-letter queue, audit log
 ├── kms.tf                    # the module's KMS key (create_kms_key)
 ├── notifications.tf          # email subscriptions and the optional chat topic
+├── observability.tf          # alarms, dashboard, X-Ray permissions, webhook access logs
 ├── templates/                # RBAC manifest template behind the rbac_manifest output
 ├── api/                      # JSON schema for the webhook payload
 ├── stepfunctions/            # runbook and incident recorder definitions, with tests
@@ -177,6 +189,7 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 
 | Name | Type |
 | ---- | ---- |
+| [aws_api_gateway_account.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/api_gateway_account) | resource |
 | [aws_api_gateway_api_key.webhook](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/api_gateway_api_key) | resource |
 | [aws_api_gateway_deployment.alerts_api](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/api_gateway_deployment) | resource |
 | [aws_api_gateway_gateway_response.errors](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/api_gateway_gateway_response) | resource |
@@ -191,6 +204,7 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | [aws_api_gateway_stage.prod](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/api_gateway_stage) | resource |
 | [aws_api_gateway_usage_plan.webhook](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/api_gateway_usage_plan) | resource |
 | [aws_api_gateway_usage_plan_key.webhook](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/api_gateway_usage_plan_key) | resource |
+| [aws_cloudwatch_dashboard.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_dashboard) | resource |
 | [aws_cloudwatch_event_archive.sre](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_event_archive) | resource |
 | [aws_cloudwatch_event_bus.sre](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_event_bus) | resource |
 | [aws_cloudwatch_event_rule.action_completed](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_event_rule) | resource |
@@ -212,9 +226,12 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | [aws_cloudwatch_log_group.incident_recorder](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group) | resource |
 | [aws_cloudwatch_log_group.runbook](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group) | resource |
 | [aws_cloudwatch_log_group.runbook_action](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group) | resource |
+| [aws_cloudwatch_log_group.webhook_access](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group) | resource |
 | [aws_cloudwatch_log_resource_policy.events](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_resource_policy) | resource |
+| [aws_cloudwatch_metric_alarm.pipeline](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_metric_alarm) | resource |
 | [aws_dynamodb_table.incidents](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/dynamodb_table) | resource |
 | [aws_eks_access_entry.runbook_action](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/eks_access_entry) | resource |
+| [aws_iam_role.api_gateway_logs](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_iam_role.events_invoke](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_iam_role.incident_recorder](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_iam_role.lambda_role](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
@@ -226,6 +243,8 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | [aws_iam_role_policy.runbook_lambda_policy](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.sfn_invoke_lambda](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.sfn_policy](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
+| [aws_iam_role_policy.tracing](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
+| [aws_iam_role_policy_attachment.api_gateway_logs](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.runbook_vpc_access](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_kms_alias.platform](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_alias) | resource |
 | [aws_kms_key.platform](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_key) | resource |
@@ -256,10 +275,13 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | remediation\_namespaces | Namespaces runbook\_action may act in. The first is the runbook's target when an alert doesn't name one. | `list(string)` | n/a | yes |
 | subnet\_ids | Private subnets for runbook\_action, and for the execute-api endpoint when webhook\_private is true | `list(string)` | n/a | yes |
 | vpc\_id | VPC runbook\_action runs in | `string` | n/a | yes |
+| alarm\_topic\_arns | SNS topics the pipeline alarms notify when they fire and when they clear. Defaults to the module's alerts topic. A topic of your own has to let cloudwatch.amazonaws.com publish to it. | `list(string)` | `null` | no |
 | alert\_ingest\_reserved\_concurrency | Concurrent executions reserved for alert\_ingest. -1 leaves it unreserved, the default, because AWS keeps at least 50 to 100 executions unreserved per account and new accounts often have a limit of 50. | `number` | `-1` | no |
 | auto\_remediate\_severities | Severities the runbook acts on. Others only notify. | `list(string)` | <pre>[<br/>  "critical"<br/>]</pre> | no |
 | create\_access\_entry | Create an EKS access entry for runbook\_action's role in kubernetes\_group. The cluster needs access entries enabled (authentication mode API or API\_AND\_CONFIG\_MAP). | `bool` | `true` | no |
+| create\_alarms | Create CloudWatch alarms on the pipeline: alert\_ingest errors and throttles, runbook\_action throttles, webhook 5xx responses, messages in the dead-letter queue and incident recorder failures. | `bool` | `true` | no |
 | create\_chat\_topic | Also publish incidents to a second topic in the format Amazon Q Developer in chat applications (AWS Chatbot) renders, for a Slack or Teams channel to subscribe to. See examples/complete/chatbot.tf. | `bool` | `false` | no |
+| create\_dashboard | Create a CloudWatch dashboard for the pipeline, named after var.name. | `bool` | `true` | no |
 | create\_degraded\_mode\_parameter | Create the degraded-mode parameter with the value "false". Turn it off if it already exists. Only used with degraded\_mode\_deployment. | `bool` | `true` | no |
 | create\_kms\_key | Create a KMS key for the incidents table, SNS topic, DLQ and log groups. Set it to false and pass kms\_key\_arn to use your own. | `bool` | `true` | no |
 | default\_deployment | Deployment the runbook targets when an alert names neither a deployment nor a service. With null, such an alert is escalated. | `string` | `null` | no |
@@ -268,11 +290,13 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | degraded\_mode\_parameter\_name | SSM parameter degrade sets to "true". Defaults to /NAME/degraded-mode, with NAME from var.name. Only used with degraded\_mode\_deployment. | `string` | `null` | no |
 | drain\_min\_schedulable\_nodes | drain\_node refuses to drain a node unless at least this many other drainable nodes are Ready and schedulable | `number` | `1` | no |
 | drainable\_node\_label | drain\_node only drains nodes with this label, as key=value. With null, drain\_node is off: it's rejected, and rbac\_manifest has no node permissions. | `string` | `null` | no |
+| enable\_tracing | Turn on X-Ray tracing for the webhook, both Lambda functions and both state machines. | `bool` | `true` | no |
 | incident\_retention\_days | Days after an incident's last activity before DynamoDB deletes it | `number` | `90` | no |
 | incidents\_deletion\_protection | Deletion protection on the incidents table. Set it to false before destroying. | `bool` | `true` | no |
 | kms\_key\_arn | Existing KMS key to use when create\_kms\_key is false. Its policy has to allow what the module's own key policy allows (see kms.tf). | `string` | `null` | no |
 | kubernetes\_group | Kubernetes group runbook\_action's role is mapped to. rbac\_manifest binds it, and names its Roles after it. | `string` | `"sre-remediation"` | no |
 | log\_retention\_days | Days the module's log groups keep logs | `number` | `30` | no |
+| manage\_api\_gateway\_account | Create a CloudWatch role for API Gateway and set it in the account settings. This is one setting per account and region, shared with every other API in it, so leave it off if it's already set. | `bool` | `false` | no |
 | name | Prefix for every resource name. Letters, digits and hyphens, at most 40 characters (the event archive is named after it with -archive added, and can't be longer than 48). | `string` | `"event-driven-sre"` | no |
 | notification\_emails | Email addresses subscribed to the alerts topic. Each one gets a confirmation email from SNS to accept first. | `list(string)` | `[]` | no |
 | remediation\_cooldown\_seconds | How long before the same action can run on the same deployment or node again. An alert that fires again inside this time is escalated without being remediated. 0 turns the cooldown off. | `number` | `900` | no |
@@ -283,6 +307,7 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | tags | Tags for every resource that takes them | `map(string)` | `{}` | no |
 | verify\_poll\_seconds | How often the runbook checks for the resolved alert after the stabilization wait | `number` | `30` | no |
 | verify\_timeout\_seconds | How long after the action the alert has to resolve before the incident is escalated. Alertmanager only sends the resolved notification at its group\_interval, so leave room for that. | `number` | `600` | no |
+| webhook\_access\_logs | Write an access log line for every webhook request to a CloudWatch log group. API Gateway needs a CloudWatch role in its account settings for this; if the account doesn't have one, also set manage\_api\_gateway\_account. | `bool` | `false` | no |
 | webhook\_burst\_limit | Burst of requests allowed on the webhook | `number` | `2000` | no |
 | webhook\_private | Make the webhook a private API, reachable only through an execute-api VPC endpoint the module creates in vpc\_id and subnet\_ids. Datadog can't reach a private API, so only use this when Alertmanager is the only sender. | `bool` | `false` | no |
 | webhook\_rate\_limit | Steady-state requests per second allowed on the webhook | `number` | `1000` | no |
@@ -292,12 +317,14 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 
 | Name | Description |
 | ---- | ----------- |
+| alarm\_names | Names of the pipeline alarms, keyed by what they watch. Empty when create\_alarms is false. |
 | alert\_ingest\_function\_arn | Lambda behind the webhook that validates alerts and puts them on the bus |
 | alert\_ingest\_function\_name | Name of the alert\_ingest Lambda |
 | alert\_webhook\_url | POST alerts here |
 | alertmanager\_api\_key | X-API-Key for Alertmanager; null when webhook\_require\_api\_key is false |
 | alerts\_topic\_name | Name of the incident notifications topic |
 | chat\_topic\_arn | Topic for a Slack or Teams channel configuration to subscribe to; null when create\_chat\_topic is false |
+| dashboard\_name | CloudWatch dashboard for the pipeline; null when create\_dashboard is false |
 | datadog\_api\_key | X-API-Key for the Datadog webhook; null when webhook\_require\_api\_key is false |
 | degraded\_mode\_parameter\_arn | Grant the degraded-mode deployment ssm:GetParameter on this. Null without degraded\_mode\_deployment. |
 | degraded\_mode\_parameter\_name | SSM parameter the degrade action sets to true; the app reads it. Null without degraded\_mode\_deployment. |
@@ -322,6 +349,7 @@ The module has no provider blocks. It needs an EKS cluster with access entries e
 | runbook\_log\_group | Runbook execution logs, including state input and output |
 | runbook\_state\_machine\_arn | Runbook state machine, started by the incident.created rule |
 | sns\_topic\_arn | Incident notifications; subscribe on-call here |
+| webhook\_access\_log\_group\_name | Log group with the webhook's access logs; null when webhook\_access\_logs is false |
 <!-- END_TF_DOCS -->
 
 ## Tests

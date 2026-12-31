@@ -186,6 +186,10 @@ resource "aws_sfn_state_machine" "runbook" {
     level                  = "ALL"
   }
 
+  tracing_configuration {
+    enabled = var.enable_tracing
+  }
+
   # The role needs its log delivery permissions before logging can be set up
   depends_on = [aws_iam_role_policy.sfn_policy]
 
@@ -251,6 +255,10 @@ resource "aws_lambda_function" "alert_ingest" {
 
   # Caps concurrent alert processing; -1 leaves it unreserved
   reserved_concurrent_executions = var.alert_ingest_reserved_concurrency
+
+  tracing_config {
+    mode = var.enable_tracing ? "Active" : "PassThrough"
+  }
 
   environment {
     variables = {
@@ -370,6 +378,10 @@ resource "aws_lambda_function" "runbook_action" {
 
   # At most this many remediations run against the cluster at once
   reserved_concurrent_executions = var.runbook_action_reserved_concurrency
+
+  tracing_config {
+    mode = var.enable_tracing ? "Active" : "PassThrough"
+  }
 
   # Private subnets, so it reaches the cluster through the private API endpoint
   vpc_config {

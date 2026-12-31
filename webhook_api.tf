@@ -215,7 +215,37 @@ resource "aws_api_gateway_stage" "prod" {
   rest_api_id   = aws_api_gateway_rest_api.alerts_api.id
   deployment_id = aws_api_gateway_deployment.alerts_api.id
   stage_name    = "prod"
-  tags          = var.tags
+
+  xray_tracing_enabled = var.enable_tracing
+
+  dynamic "access_log_settings" {
+    for_each = var.webhook_access_logs ? [1] : []
+
+    content {
+      destination_arn = aws_cloudwatch_log_group.webhook_access[0].arn
+      # Who called, what came back and how long it took. No headers or body,
+      # so no API keys or alert contents.
+      format = jsonencode({
+        requestId         = "$context.requestId"
+        requestTime       = "$context.requestTime"
+        sourceIp          = "$context.identity.sourceIp"
+        apiKeyId          = "$context.identity.apiKeyId"
+        httpMethod        = "$context.httpMethod"
+        path              = "$context.path"
+        status            = "$context.status"
+        responseLength    = "$context.responseLength"
+        responseLatency   = "$context.responseLatency"
+        integrationStatus = "$context.integration.status"
+        errorMessage      = "$context.error.message"
+        xrayTraceId       = "$context.xrayTraceId"
+      })
+    }
+  }
+
+  # Access logging fails without the account's CloudWatch role
+  depends_on = [aws_api_gateway_account.this]
+
+  tags = var.tags
 }
 
 resource "aws_api_gateway_method_settings" "all" {

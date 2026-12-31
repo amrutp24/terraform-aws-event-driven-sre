@@ -55,6 +55,9 @@ mock_provider "aws" {
   mock_resource "aws_ssm_parameter" {
     defaults = { arn = "arn:aws:ssm:us-east-1:123456789012:parameter/checkout/degraded_mode" }
   }
+  mock_resource "aws_cloudwatch_metric_alarm" {
+    defaults = { arn = "arn:aws:cloudwatch:us-east-1:123456789012:alarm:mock" }
+  }
   mock_resource "aws_api_gateway_rest_api" {
     defaults = { execution_arn = "arn:aws:execute-api:us-east-1:123456789012:mockapi" }
   }
@@ -649,4 +652,190 @@ run "rejects_bad_email" {
   }
 
   expect_failures = [var.notification_emails]
+}
+
+# ------------------------------------------------------------------ observability
+
+run "observability_defaults" {
+  command = apply
+
+  assert {
+    condition = join(",", sort(keys(aws_cloudwatch_metric_alarm.pipeline))) == join(",", [
+      "alert-ingest-errors", "alert-ingest-throttles", "events-dlq",
+      "incident-recorder-failed", "runbook-action-throttles", "webhook-5xx",
+    ])
+    error_message = "The six pipeline alarms should be created by default."
+  }
+
+  assert {
+    condition = alltrue([
+      for a in aws_cloudwatch_metric_alarm.pipeline :
+      a.alarm_actions == toset([aws_sns_topic.alerts.arn]) && a.ok_actions == toset([aws_sns_topic.alerts.arn])
+      && a.treat_missing_data == "notBreaching" && startswith(a.alarm_name, "event-driven-sre-")
+    ])
+    error_message = "Alarms should notify the alerts topic both ways and stay quiet without data."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.pipeline["webhook-5xx"].dimensions["ApiName"] == aws_api_gateway_rest_api.alerts_api.name
+      && aws_cloudwatch_metric_alarm.pipeline["webhook-5xx"].dimensions["Stage"] == "prod"
+      && aws_cloudwatch_metric_alarm.pipeline["events-dlq"].dimensions["QueueName"] == "event-driven-sre-events-dlq"
+      && aws_cloudwatch_metric_alarm.pipeline["alert-ingest-errors"].dimensions["FunctionName"] == "event-driven-sre-alert-ingest"
+    )
+    error_message = "Alarm dimensions should name the module's own API, queue and function."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_dashboard.pipeline[0].dashboard_name == "event-driven-sre"
+      && length(jsondecode(aws_cloudwatch_dashboard.pipeline[0].dashboard_body).widgets) == 10
+      && jsondecode(aws_cloudwatch_dashboard.pipeline[0].dashboard_body).widgets[0].type == "alarm"
+      && length(jsondecode(aws_cloudwatch_dashboard.pipeline[0].dashboard_body).widgets[0].properties.alarms) == 6
+    )
+    error_message = "The dashboard should have the alarm panel, eight graphs and the events table."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.alert_ingest.tracing_config[0].mode == "Active"
+      && aws_lambda_function.runbook_action.tracing_config[0].mode == "Active"
+      && aws_sfn_state_machine.runbook.tracing_configuration[0].enabled
+      && aws_sfn_state_machine.incident_recorder.tracing_configuration[0].enabled
+      && aws_api_gateway_stage.prod.xray_tracing_enabled
+      && length(aws_iam_role_policy.tracing) == 4
+    )
+    error_message = "Tracing should be on everywhere by default, with X-Ray permissions on all four roles."
+  }
+
+  assert {
+    condition = (
+      length(aws_cloudwatch_log_group.webhook_access) == 0
+      && length(aws_api_gateway_stage.prod.access_log_settings) == 0
+      && length(aws_api_gateway_account.this) == 0
+      && output.webhook_access_log_group_name == null
+    )
+    error_message = "Access logs and the API Gateway account setting should be off by default."
+  }
+
+  assert {
+    condition     = output.dashboard_name == "event-driven-sre" && output.alarm_names["events-dlq"] == "event-driven-sre-events-dlq"
+    error_message = "The dashboard and alarm outputs should name the module's resources."
+  }
+}
+
+run "observability_off" {
+  command = apply
+
+  variables {
+    create_alarms    = false
+    create_dashboard = false
+    enable_tracing   = false
+  }
+
+  assert {
+    condition = (
+      length(aws_cloudwatch_metric_alarm.pipeline) == 0
+      && length(aws_cloudwatch_dashboard.pipeline) == 0
+      && length(aws_iam_role_policy.tracing) == 0
+      && output.alarm_names == {}
+      && output.dashboard_name == null
+    )
+    error_message = "Alarms, the dashboard and the X-Ray permissions should all be optional."
+  }
+
+  assert {
+    condition = (
+      aws_lambda_function.alert_ingest.tracing_config[0].mode == "PassThrough"
+      && !aws_sfn_state_machine.runbook.tracing_configuration[0].enabled
+      && !aws_api_gateway_stage.prod.xray_tracing_enabled
+    )
+    error_message = "enable_tracing = false should turn tracing off everywhere."
+  }
+}
+
+run "dashboard_without_alarms" {
+  command = apply
+
+  variables {
+    create_alarms = false
+  }
+
+  assert {
+    condition = (
+      length(jsondecode(aws_cloudwatch_dashboard.pipeline[0].dashboard_body).widgets) == 9
+      && jsondecode(aws_cloudwatch_dashboard.pipeline[0].dashboard_body).widgets[0].type == "metric"
+      && jsondecode(aws_cloudwatch_dashboard.pipeline[0].dashboard_body).widgets[0].y == 0
+    )
+    error_message = "Without alarms the dashboard should start with the graphs."
+  }
+}
+
+run "alarms_to_another_topic" {
+  command = apply
+
+  variables {
+    alarm_topic_arns = ["arn:aws:sns:us-east-1:123456789012:platform-oncall"]
+  }
+
+  assert {
+    condition = alltrue([
+      for a in aws_cloudwatch_metric_alarm.pipeline :
+      a.alarm_actions == toset(["arn:aws:sns:us-east-1:123456789012:platform-oncall"])
+    ])
+    error_message = "alarm_topic_arns should replace the alerts topic."
+  }
+}
+
+run "webhook_access_logs" {
+  command = apply
+
+  variables {
+    webhook_access_logs        = true
+    manage_api_gateway_account = true
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.webhook_access[0].name == "/aws/apigateway/event-driven-sre-webhook"
+      && aws_cloudwatch_log_group.webhook_access[0].kms_key_id == "arn:aws:kms:us-east-1:123456789012:key/module-key"
+      && output.webhook_access_log_group_name == "/aws/apigateway/event-driven-sre-webhook"
+    )
+    error_message = "The access log group should be encrypted with the platform key."
+  }
+
+  assert {
+    condition = (
+      aws_api_gateway_stage.prod.access_log_settings[0].destination_arn == aws_cloudwatch_log_group.webhook_access[0].arn
+      && jsondecode(aws_api_gateway_stage.prod.access_log_settings[0].format).status == "$context.status"
+      && !strcontains(aws_api_gateway_stage.prod.access_log_settings[0].format, "header")
+    )
+    error_message = "The stage should log to the group in JSON, without request headers."
+  }
+
+  assert {
+    condition     = aws_api_gateway_account.this[0].cloudwatch_role_arn == aws_iam_role.api_gateway_logs[0].arn
+    error_message = "manage_api_gateway_account should set the account's CloudWatch role."
+  }
+}
+
+run "pipeline_alarms_can_publish" {
+  command = plan
+
+  assert {
+    condition = length([
+      for s in jsondecode(aws_sns_topic_policy.alerts.policy).Statement : s
+      if s.Sid == "CloudWatchAlarmsPublish" && try(s.Principal.Service, "") == "cloudwatch.amazonaws.com"
+      && try(s.Condition.ArnLike["aws:SourceArn"], "") == "arn:aws:cloudwatch:us-east-1:123456789012:alarm:event-driven-sre-*"
+    ]) == 1
+    error_message = "The alerts topic should accept the module's own alarms and no others."
+  }
+
+  assert {
+    condition = length([
+      for s in jsondecode(aws_kms_key.platform[0].policy).Statement : s
+      if s.Sid == "CloudWatchAlarms" && try(s.Principal.Service, "") == "cloudwatch.amazonaws.com"
+    ]) == 1
+    error_message = "The platform key should let CloudWatch alarms publish to the encrypted topic."
+  }
 }

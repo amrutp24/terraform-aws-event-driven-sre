@@ -153,3 +153,18 @@ output "chat_topic_arn" {
   description = "Topic for a Slack or Teams channel configuration to subscribe to; null when create_chat_topic is false"
   value       = try(aws_sns_topic.chat[0].arn, null)
 }
+
+output "alarm_names" {
+  description = "Names of the pipeline alarms, keyed by what they watch. Empty when create_alarms is false."
+  value       = { for k, a in aws_cloudwatch_metric_alarm.pipeline : k => a.alarm_name }
+}
+
+output "dashboard_name" {
+  description = "CloudWatch dashboard for the pipeline; null when create_dashboard is false"
+  value       = try(aws_cloudwatch_dashboard.pipeline[0].dashboard_name, null)
+}
+
+output "webhook_access_log_group_name" {
+  description = "Log group with the webhook's access logs; null when webhook_access_logs is false"
+  value       = try(aws_cloudwatch_log_group.webhook_access[0].name, null)
+}
